@@ -1,0 +1,137 @@
+# Post-hoc Explanations for Graph-based Recommender Systems
+
+Code for *Which Past Interactions Does a Graph-based Recommender Depend On? Post-hoc
+Explanations for Graph-based Recommender Systems*.
+
+Given a trained graph recommender, a user $u$ and an item $i$ in $u$'s Top-$K$ list, an
+explanation method orders the user's past interactions $N_u$. Each ordering is evaluated with an
+inference-time deletion test: the first $m$ interactions are removed from the training graph, the
+embeddings are propagated again with the layer-0 embeddings fixed (no retraining), and the new
+rank of $i$ is measured over the fixed candidate set $\mathcal{I}_u = \mathcal{I} \setminus N_u$.
+Node degrees, and therefore the normalised adjacency $D^{-1/2} A D^{-1/2}$, are recomputed after
+every deletion.
+
+## Models
+
+- **LightGCN** (He et al., SIGIR 2020): `models/lightgcn.py` (NumPy/SciPy inference and graph
+  perturbation) and `models/torch_lightgcn.py` (PyTorch training). Uniform layer weights
+  $\alpha_l = 1/(L+1)$, BPR loss with L2 regularisation of the layer-0 embeddings.
+- **SimGCL** (Yu et al., SIGIR 2022): `models/simgcl.py`. Inference is identical to LightGCN;
+  training adds an InfoNCE loss between two noise-perturbed views.
+
+Default hyperparameters are in `config.py` ($L = 3$, $d = 64$, learning rate $10^{-3}$, L2
+weight $10^{-4}$, batch size 2048, 1000 epochs, seed 2020).
+
+## Datasets
+
+| Dataset | Users | Items | Split | Loader |
+|---|---:|---:|---|---|
+| MovieLens 100K | 943 | 1,682 | official `u1.base` / `u1.test` | `data/movielens100k.py` |
+| Gowalla | 29,858 | 40,981 | split released with LightGCN | `data/gowalla.py` |
+| MovieLens 1M | 6,040 | 3,706 | per-user 80/20, seed 2020 | `data/movielens1m.py` |
+
+Every rating is treated as an interaction. MovieLens 100K is included under `data/raw/ml-100k`;
+Gowalla and MovieLens 1M are downloaded into `data/raw/` on first use.
+
+## Explanation methods
+
+| Method | Ordering of $N_u$ | Module |
+|---|---|---|
+| Leave-One-Out | rank drop of $i$ after removing each $j$ alone; ties by score drop, then item ID | `explanations/leave_one_out.py` |
+| Leave-One-Out (Beam+Swap) | beam search over joint removals, backward pruning to a 1-minimal set, greedy fill, 1-swap refinement | `explanations/leave_one_out.py`, `explanations/vectorized_search.py` |
+| Random | seeded random permutation | `explanations/random_baseline.py` |
+| Embedding Similarity | $e_j^\top e_i$ in the final embedding space | `explanations/embedding_similarity.py` |
+| Score Terms (Eq. 3) | additive contribution $c_{ui}(j)$ in $\hat{y}_{ui} = \text{own} + \sum_{j \in N_u} c_{ui}(j)$ | `explanations/score_terms.py` |
+| CoSRec | learned edge retention weights (Zhang et al., ICONIP 2026) | `explanations/cosrec.py` |
+| GNNExplainer | learned edge mask (Ying et al., NeurIPS 2019) | `explanations/gnn_explainer.py` |
+| Gradient Saliency | $\partial \hat{y}_{ui} / \partial A_{uj}$ | `explanations/gradient_saliency.py` |
+
+Gradient Saliency is implemented and tested but is not part of the benchmark tables.
+
+Joint deletions are scored exactly with a low-rank update (`models/lowrank_perturbation.py`).
+Removing $S \subseteq N_u$ changes the normalised adjacency only in row $u$ and in the columns of
+the removed items, so the change has rank at most $2(|S| + 1)$ and lies in the span of
+$\{e_u, A e_u\} \cup \{e_j, A e_j : j \in S\}$. After a per-user precomputation of
+$A^s e_x$ for $s \le L$, each $G_{-S}$ is scored without propagating over the full graph, and
+the result equals a full rebuild up to floating-point summation order.
+`models/gpu_delta_engine.py` applies the same update to batches of users on the GPU and is used
+by the batched Beam+Swap search on graphs whose dense item-item matrices fit in device memory.
+
+## Metrics
+
+For explanation sizes $m = 1, \dots, 10$ and list length $K$ (default 20):
+
+- **Top-K Exit Rate**: share of (user, item) pairs with $r_{-S_m}(u, i) > K$.
+- **Mean Rank Deterioration**: mean of $r_{-S_m}(u, i) - r_G(u, i)$.
+- **Minimal Explanation Size $m^*$**: smallest $m \le 10$ at which the item leaves the Top-K.
+- **Failure Rate**: share of pairs still in the Top-K at $m = 10$.
+- **Time per Explanation**: wall time divided by the number of explanations.
+
+Recommendation accuracy is reported as Recall@20, Precision@20 and NDCG@20 under the all-ranking
+protocol.
+
+## Repository layout
+
+```text
+config.py               paths and default hyperparameters
+check_data.py           validate the MovieLens 100K files and split
+dashboard.py            console progress monitor
+data/                   dataset loaders
+models/                 LightGCN, SimGCL, low-rank deletion scorers
+training/train.py       BPR / SimGCL training
+explanations/           explanation methods
+evaluation/metrics.py   accuracy and deletion-test metrics
+experiments/            benchmark driver and figures
+utils/runtime.py        device, thread and status-file utilities
+tests/                  pytest suite
+```
+
+Generated files are written to `checkpoints/` (trained models) and `results/` (tables, figures,
+`experiment_results.json` and `RESULTS_REPORT.md`).
+
+## Usage
+
+Python 3.10 or later. A CUDA or ROCm GPU is optional; the benchmark falls back to the CPU.
+
+```bash
+pip install -r requirements.txt
+
+python check_data.py      # validate MovieLens 100K
+python -m pytest -q       # run the tests
+```
+
+Train a recommender (checkpoints go to `checkpoints/`):
+
+```bash
+python -m training.train --dataset ml-100k --model lightgcn --layers 3 --epochs 1000
+python -m training.train --dataset ml-100k --model simgcl --layers 3 --epochs 400
+python -m training.train --dataset gowalla --model lightgcn --epochs 50
+python -m training.train --dataset ml-1m --model lightgcn --epochs 150
+```
+
+Run the benchmark. Missing checkpoints are trained automatically.
+
+```bash
+python -m experiments.run_experiment
+python -m experiments.run_experiment --include-gowalla --include-ml1m
+```
+
+Further options: `--n-users`, `--targets-per-user`, `--rq4-users`, `--sweep-epochs`,
+`--cosrec-epochs`, `--gnn-epochs`, `--retrain-cases`, `--retrain-epochs`, `--skip-simgcl`,
+`--gowalla-epochs`, `--ml1m-epochs` and `--force-retrain-backbone`
+(see `python -m experiments.run_experiment --help`).
+
+To follow a training or benchmark run, start the monitor in a second terminal:
+
+```bash
+python dashboard.py           # refreshes until Ctrl+C
+python dashboard.py --once    # print one snapshot
+```
+
+Generate a human-readable Leave-One-Out explanation for a MovieLens 100K recommendation from the
+cached LightGCN checkpoint without rerunning the benchmark:
+
+```bash
+python -m experiments.demo_loo_explanation
+python -m experiments.demo_loo_explanation --user 511 --item 422 --m 3 --top-k 20
+```

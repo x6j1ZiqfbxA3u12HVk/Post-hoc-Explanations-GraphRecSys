@@ -1,0 +1,8 @@
+Method,ExitWithin10Rate,FailureRateAt10,MeanMinSize_IfExited,MedianMinSize_IfExited,MeanMinSize_Penalized,Time_ms_per_expl
+Leave-One-Out (Beam+Swap),0.42,0.58,3.81,3.0,7.98,1.852
+Leave-One-Out,0.364,0.636,3.43,2.0,8.24,6.453
+CoSRec,0.34,0.66,3.41,1.0,8.42,65.013
+Score Terms (Eq. 3),0.384,0.616,3.76,2.0,8.22,0.157
+GNNExplainer,0.28,0.72,3.49,2.0,8.9,77.312
+Embedding Similarity,0.248,0.752,3.55,2.0,9.15,0.123
+Random,0.152,0.848,3.82,3.0,9.91,0.124

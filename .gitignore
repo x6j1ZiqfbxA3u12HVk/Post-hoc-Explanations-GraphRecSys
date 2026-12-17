@@ -1,0 +1,21 @@
+﻿# Virtual environment & cache
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+
+# External reference repo, checkpoints & temporary downloaded archives
+LightGCN-PyTorch/
+checkpoints/
+data/ml-100k/
+data/raw/gowalla/
+data/raw/ml-1m/
+data/*.zip
+
+# IDE / OS files & live runtime status
+.vscode/
+.vs/
+.DS_Store
+results/live_status*.json
