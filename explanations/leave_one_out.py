@@ -272,6 +272,7 @@ def explain_counterfactual_search(
     beam_depth: int = 5,
     swap_rounds: int = 3,
     fill: str = "greedy",
+    prune: bool = True,
     screen_scores: np.ndarray | None = None,
     screen_top_p: int | None = None,
     stats: dict[str, int] | None = None,
@@ -287,7 +288,8 @@ def explain_counterfactual_search(
        maximising the same key. Sets reached by different paths are deduplicated, and all
        candidate sets of one depth are scored in a single batched call.
     3. Backward pruning: once the target exits, drop items while the exit is kept, giving a
-       1-minimal set S* that is placed first in the ordering.
+       1-minimal set S* that is placed first in the ordering. Skipped with `prune=False`
+       (ablation).
     4. Fill to `max_steps`. `fill="greedy"` adds the pool item with the best key. `fill="verify"`
        appends pool items in screening order, checks all prefixes in one call and falls back
        to greedy from the first prefix that re-enters Top-K.
@@ -383,7 +385,7 @@ def explain_counterfactual_search(
     exited = best_key[0] == 1
 
     # 3. Backward pruning.
-    if exited and len(selected) > 1:
+    if prune and exited and len(selected) > 1:
         improved = True
         while improved and len(selected) > 1:
             improved = False
