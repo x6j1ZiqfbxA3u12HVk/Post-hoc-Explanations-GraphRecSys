@@ -10,6 +10,7 @@ Stages
 
 Usage:
     python -m experiments.run_step1 --stage quality --n-users 100
+    python -m experiments.run_step1 --stage quality --top-k 10   # writes to results/step1/k10
     python -m experiments.run_step1 --stage timing
     python -m experiments.run_step1 --stage memory
 """
@@ -222,6 +223,7 @@ def run_quality(args, out: Path) -> None:
         "setup": {
             "checkpoint_sha256": hashlib.sha256(Path(args.checkpoint).read_bytes()).hexdigest(),
             "accuracy": accuracy,
+            "top_k": TOP_K,
             "n_users": len(workload),
             "n_cases": len(original),
             "seed": config.SEED,
@@ -358,6 +360,7 @@ def run_memory(args, out: Path) -> None:
 
 
 def main() -> None:
+    global TOP_K
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--stage", choices=("quality", "timing", "memory"), required=True)
     parser.add_argument("--n-users", type=int, default=100)
@@ -365,9 +368,16 @@ def main() -> None:
     parser.add_argument("--repeats", type=int, default=3)
     parser.add_argument("--n-boot", type=int, default=10_000)
     parser.add_argument("--checkpoint", type=Path, default=default_checkpoint_path())
-    parser.add_argument("--out", type=Path, default=config.RESULTS_DIR / "step1")
+    parser.add_argument("--top-k", type=int, default=config.TOP_K, help="List length K (quality stage only)")
+    parser.add_argument("--out", type=Path, default=None)
     parser.add_argument("--memory-method", choices=TIMED, default=None, help=argparse.SUPPRESS)
     args = parser.parse_args()
+    if args.top_k != config.TOP_K and args.stage != "quality":
+        parser.error("--top-k only applies to --stage quality")
+    TOP_K = args.top_k
+    if args.out is None:  # other list lengths never overwrite the main results
+        base = config.RESULTS_DIR / "step1"
+        args.out = base if TOP_K == config.TOP_K else base / f"k{TOP_K}"
     if not args.checkpoint.exists():
         raise FileNotFoundError(f"No checkpoint at {args.checkpoint}; this script does not train.")
     args.out.mkdir(parents=True, exist_ok=True)
