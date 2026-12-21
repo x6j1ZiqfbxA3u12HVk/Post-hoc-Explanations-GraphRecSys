@@ -40,13 +40,6 @@ from evaluation.metrics import (
     summarize_deletion_by_size,
     summarize_minimal_sizes,
 )
-from experiments.plots import (
-    plot_k_sensitivity,
-    plot_rq1_rq2_curves,
-    plot_rq3_minimal_size_and_efficiency,
-    plot_rq4_layer_sweep,
-    plot_score_vs_rank_paradox,
-)
 from explanations import (
     CoSRecContext,
     GNNExplainerContext,
@@ -200,8 +193,12 @@ def evaluate_all_methods(
     include_beam_swap: bool = True,
     tracker: LiveStatusTracker | None = None,
     stage_label: str = "Evaluating explanation methods",
+    case_rows: list[dict[str, object]] | None = None,
 ) -> tuple[dict[str, dict[str, object]], dict[str, float], dict[str, object], list[dict[str, object]]]:
-    """Run every method on the same (user, target) pairs and summarise the deletion test."""
+    """Run every method on the same (user, target) pairs and summarise the deletion test.
+
+    If ``case_rows`` is given, one row per (recommendation, method, m) is appended to it.
+    """
     can_gpu_search = bool(include_beam_swap and gpu_search_available(graph))
     run_cpu_search = bool(include_beam_swap and not can_gpu_search)
     active_methods = [
@@ -299,6 +296,8 @@ def evaluate_all_methods(
     score_down_rank_unchanged = 0
     score_down_rank_improved = 0
     total_score_down_edges = 0
+    # Same counts split by the target's original rank: [unchanged, improved, worsened, total].
+    score_down_by_rank: dict[int, list[int]] = {}
     top1_eq3_disagrees_with_loo = 0
     top1_matches_by_baseline: dict[str, int] = {
         m: 0
@@ -413,6 +412,11 @@ def evaluate_all_methods(
             score_down_rank_worsened += int(np.sum(down_mask & (rank_changes > 0)))
             score_down_rank_unchanged += int(np.sum(down_mask & (rank_changes == 0)))
             score_down_rank_improved += int(np.sum(down_mask & (rank_changes < 0)))
+            by_rank = score_down_by_rank.setdefault(int(orig_rank), [0, 0, 0, 0])
+            by_rank[0] += int(np.sum(down_mask & (rank_changes == 0)))
+            by_rank[1] += int(np.sum(down_mask & (rank_changes < 0)))
+            by_rank[2] += int(np.sum(down_mask & (rank_changes > 0)))
+            by_rank[3] += int(np.sum(down_mask))
 
             # Score every method's prefixes in one batched call.
             all_prefixes = [
@@ -441,6 +445,19 @@ def evaluate_all_methods(
                 joint_by_method[method_name] = joint
                 records_by_method[method_name].extend(joint.values())
                 ranks_map = {m: int(rec["new_rank"]) for m, rec in joint.items()}
+                if case_rows is not None:
+                    for m_val, rec in joint.items():
+                        case_rows.append(
+                            {
+                                "user": int(user),
+                                "item": int(target_item),
+                                "original_rank": int(orig_rank),
+                                "method": method_name,
+                                "m": int(m_val),
+                                "new_rank": int(rec["new_rank"]),
+                                "exited": int(bool(rec["exited_top_k"])),
+                            }
+                        )
                 min_sizes_by_method[method_name].append(
                     compute_minimal_explanation_size(ranks_map, k=top_k, max_m=max_m)
                 )
@@ -522,6 +539,15 @@ def evaluate_all_methods(
         "score_drop_rank_unchanged_rate": float(score_down_rank_unchanged / denom_down),
         "score_drop_rank_improved_rate": float(score_down_rank_improved / denom_down),
         "total_score_decreasing_single_edges": int(total_score_down_edges),
+        "score_drop_by_original_rank": {
+            str(r): {
+                "n_score_decreasing_edges": c[3],
+                "rank_unchanged_rate": c[0] / max(c[3], 1),
+                "rank_improved_rate": c[1] / max(c[3], 1),
+                "rank_worsened_rate": c[2] / max(c[3], 1),
+            }
+            for r, c in sorted(score_down_by_rank.items())
+        },
         "top1_agreement_with_loo": {
             b_name: float(cnt / n_denom) for b_name, cnt in top1_matches_by_baseline.items()
         },
@@ -992,6 +1018,10 @@ def main() -> None:
     parser.add_argument("--targets-per-user", type=int, default=5, help="Target Top-K items per user")
     parser.add_argument("--rq4-users", type=int, default=30, help="Sampled users for RQ4 layer sweep & K-sensitivity")
     parser.add_argument("--sweep-epochs", type=int, default=400, help="Matched epoch budget across SimGCL & RQ4 layers")
+    parser.add_argument("--main-epochs", type=int, default=config.EPOCHS, help="Epochs of the main LightGCN (L=3)")
+    parser.add_argument("--simgcl-epochs", type=int, default=None, help="Epochs of SimGCL (default: --sweep-epochs)")
+    parser.add_argument("--layer-epochs", type=int, nargs=4, default=None,
+                        help="Epochs for L=1,2,3,4 in the layer sweep (default: --sweep-epochs for all)")
     parser.add_argument("--cosrec-epochs", type=int, default=20, help="CoSRec retention mask steps")
     parser.add_argument("--gnn-epochs", type=int, default=25, help="GNNExplainer mask steps")
     parser.add_argument("--retrain-cases", type=int, default=5, help="Cases for counterfactual retraining check")
@@ -1003,19 +1033,21 @@ def main() -> None:
     parser.add_argument("--ml1m-epochs", type=int, default=150, help="Training epochs for MovieLens 1M LightGCN")
     parser.add_argument("--force-retrain-backbone", action="store_true", help="Force retraining backbone checkpoints")
     args = parser.parse_args()
+    simgcl_epochs = args.simgcl_epochs if args.simgcl_epochs is not None else args.sweep_epochs
+    layer_epochs = dict(zip(config.LAYER_SWEEP, args.layer_epochs or [args.sweep_epochs] * len(config.LAYER_SWEEP)))
 
     rt_info = configure_compute_runtime(high_priority=True)
     print(f"[runtime] {rt_info}", flush=True)
 
     upcoming = [
-        "Training LIGHTGCN (L=3, ep=1000, ml-100k)",
+        f"Training LIGHTGCN (L=3, ep={args.main_epochs}, ml-100k)",
         "Compute Theoretical Full-History Removal Ceiling",
         "RQ1-RQ3 Main Benchmark (MovieLens 100K, K=20)",
     ]
     for k_val in config.K_SENSITIVITY:
         upcoming.append(f"List-Length Sensitivity (K={k_val})")
     if not args.skip_simgcl:
-        upcoming.append(f"Training SIMGCL (L=3, ep={args.sweep_epochs}, ml-100k)")
+        upcoming.append(f"Training SIMGCL (L=3, ep={simgcl_epochs}, ml-100k)")
         upcoming.append("SimGCL Explanations (MovieLens 100K, K=20)")
     for l_val in config.LAYER_SWEEP:
         upcoming.append(f"RQ4 Layer Depth Evaluation (L={l_val})")
@@ -1028,7 +1060,7 @@ def main() -> None:
     upcoming.extend(
         [
             "Counterfactual retraining check (with same-budget control)",
-            "Generate Publication Figures & Report",
+            "Generate Report",
         ]
     )
 
@@ -1051,6 +1083,7 @@ def main() -> None:
         dataset="ml-100k",
         model_type="lightgcn",
         n_layers=config.N_LAYERS,
+        epochs=args.main_epochs,
         retrain=args.force_retrain_backbone,
         tracker=tracker,
     )
@@ -1110,7 +1143,7 @@ def main() -> None:
             dataset="ml-100k",
             model_type="simgcl",
             n_layers=config.N_LAYERS,
-            epochs=args.sweep_epochs,
+            epochs=simgcl_epochs,
             retrain=args.force_retrain_backbone,
             tracker=tracker,
         )
@@ -1140,7 +1173,7 @@ def main() -> None:
             dataset="ml-100k",
             model_type="lightgcn",
             n_layers=l_val,
-            epochs=args.sweep_epochs,
+            epochs=layer_epochs[l_val],
             retrain=args.force_retrain_backbone,
             tracker=tracker,
         )
@@ -1256,33 +1289,11 @@ def main() -> None:
         )
         qualitative_sentences.append(sent)
 
-    # Tables, figures, JSON and the Markdown report.
-    tracker.start_stage("Generate Publication Figures & Report", total=5, unit="files")
+    # Tables, JSON and the Markdown report.
+    tracker.start_stage("Generate Report", total=5, unit="files")
     out_dir = config.RESULTS_DIR
     out_dir.mkdir(parents=True, exist_ok=True)
     _write_csv_tables(out_dir, main_methods, layer_results)
-
-    plot_paths: list[Path] = []
-    plot_paths.extend(
-        plot_rq1_rq2_curves(
-            {m: d["by_size"] for m, d in main_methods.items()},
-            sizes=config.ALL_EXPLANATION_SIZES,
-            out_dir=out_dir,
-            top_k=config.TOP_K,
-        )
-    )
-    plot_paths.extend(
-        plot_rq3_minimal_size_and_efficiency(
-            {m: d["minimal_size"] for m, d in main_methods.items()},
-            efficiency_ms=efficiency_ms,
-            out_dir=out_dir,
-            max_m=config.MAX_EXPLANATION_SIZE,
-            top_k=config.TOP_K,
-        )
-    )
-    plot_paths.extend(plot_k_sensitivity(k_sensitivity, out_dir=out_dir, ref_m=5))
-    plot_paths.extend(plot_rq4_layer_sweep(layer_results, out_dir=out_dir, ref_m=5, top_k=config.TOP_K))
-    plot_paths.extend(plot_score_vs_rank_paradox(decomp_diag, out_dir=out_dir))
 
     full_payload = {
         "runtime": rt_info,
@@ -1383,9 +1394,9 @@ def main() -> None:
         ml1m_summary=ml1m_summary,
         qualitative_examples=qualitative_sentences,
     )
-    tracker.complete_stage("Generated all figures, CSVs, and RESULTS_REPORT.md")
+    tracker.complete_stage("Generated CSVs and RESULTS_REPORT.md")
     tracker.finish_all(f"Finished full benchmark in {time.perf_counter() - t_start:.1f}s")
-    print(f"\n[done] saved full report to {report_path} and figures {[str(p.name) for p in plot_paths]}", flush=True)
+    print(f"\n[done] saved full report to {report_path}", flush=True)
 
 
 if __name__ == "__main__":

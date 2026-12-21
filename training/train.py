@@ -17,6 +17,7 @@ for _var in ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS", "NUME
     os.environ.setdefault(_var, _DEFAULT_THREADS)
 
 import argparse
+import json
 from pathlib import Path
 import time
 from typing import Mapping
@@ -150,8 +151,12 @@ def train_lightgcn(
     tracker: LiveStatusTracker | None = None,
     high_priority: bool = True,
     num_threads: int | None = None,
+    patience: int | None = None,
 ) -> tuple[TorchLightGCN, LightGCN, list[dict[str, float]]]:
-    """Train LightGCN or SimGCL and return `(torch_model, numpy_model, history)`."""
+    """Train LightGCN or SimGCL and return `(torch_model, numpy_model, history)`.
+
+    With `patience`, training stops once Recall@K on `test_items_by_user` (then a validation set)
+    has not improved for `patience` evaluations in a row."""
     configure_compute_runtime(high_priority=high_priority, num_threads=num_threads)
     torch.manual_seed(seed)
     rng = np.random.default_rng(seed)
@@ -206,6 +211,7 @@ def train_lightgcn(
     n_samples = train_graph.num_edges
     history: list[dict[str, float]] = []
     latest_eval: dict[str, float] = {}
+    best_recall, evals_since_best = -1.0, 0
 
     t0 = time.perf_counter()
     for epoch in range(1, epochs + 1):
@@ -267,6 +273,10 @@ def train_lightgcn(
                 np_model = model.to_numpy_model()
                 metrics = evaluate_recommendations(np_model, train_graph, test_items_by_user, k=top_k)
                 record.update(metrics)
+                if metrics[f"recall@{top_k}"] > best_recall:
+                    best_recall, evals_since_best = metrics[f"recall@{top_k}"], 0
+                else:
+                    evals_since_best += 1
                 latest_eval = {
                     f"Recall@{top_k}": metrics[f"recall@{top_k}"],
                     f"NDCG@{top_k}": metrics[f"ndcg@{top_k}"],
@@ -295,6 +305,10 @@ def train_lightgcn(
                 **latest_eval,
             }
             tracker.update(current=epoch, total=epochs, metrics=dash_metrics, force=should_eval)
+        if patience is not None and evals_since_best >= patience:
+            if verbose:
+                print(f"[early stop] no improvement for {patience} evaluations at epoch {epoch}", flush=True)
+            break
 
     model.eval()
     if checkpoint_path is not None:
@@ -339,6 +353,44 @@ def load_dataset_graph(dataset: str = "ml-100k", fold: int = 1) -> tuple[Graph, 
     raise ValueError(f"Unknown dataset '{dataset}'. Expected 'ml-100k', 'gowalla', or 'ml-1m'.")
 
 
+def select_epochs(
+    model_type: str = "lightgcn",
+    n_layers: int = config.N_LAYERS,
+    val_fraction: float = 0.1,
+    max_epochs: int = config.EPOCHS,
+    eval_every: int = 25,
+    patience: int = 4,
+    seed: int = config.SEED,
+) -> dict[str, object]:
+    """Choose the number of epochs for MovieLens 100K without the test set.
+
+    Moves `val_fraction` of every user's training ratings (u1.base) to a validation set, trains on
+    the rest, and returns the epoch with the best validation Recall@K (early stopping with
+    `patience`). The final model is then trained on all training ratings for that many epochs.
+    """
+    train_df, _ = load_movielens_split(config.RAW_DATA_DIR, fold=1)
+    rng = np.random.default_rng(seed)
+    val_rows: list[int] = []
+    for idx in train_df.groupby("user_id").indices.values():
+        if len(idx) >= 2:
+            val_rows.extend(rng.choice(idx, size=max(1, round(val_fraction * len(idx))), replace=False).tolist())
+    is_val = np.zeros(len(train_df), dtype=bool)
+    is_val[val_rows] = True
+    fit_graph = Graph.from_dataframe(train_df[~is_val], N_USERS, N_ITEMS)
+    val_items = build_user_item_dict(train_df[is_val])
+    _, _, history = train_lightgcn(
+        fit_graph, val_items, model_type=model_type, n_layers=n_layers, epochs=max_epochs,
+        eval_every=eval_every, seed=seed, patience=patience,
+    )
+    best = max((h for h in history if f"recall@{config.TOP_K}" in h), key=lambda h: h[f"recall@{config.TOP_K}"])
+    return {
+        "model": model_type, "layers": n_layers, "best_epoch": int(best["epoch"]),
+        "best_val_recall": float(best[f"recall@{config.TOP_K}"]), "stopped_at": int(history[-1]["epoch"]),
+        "val_fraction": val_fraction, "validation_ratings": int(is_val.sum()), "eval_every": eval_every,
+        "patience": patience, "max_epochs": max_epochs, "seed": seed, "history": history,
+    }
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Train LightGCN or SimGCL recommender.")
     parser.add_argument("--dataset", choices=["ml-100k", "gowalla", "ml-1m"], default="ml-100k")
@@ -352,7 +404,17 @@ def main() -> None:
     parser.add_argument("--seed", type=int, default=config.SEED)
     parser.add_argument("--fold", type=int, default=config.DEFAULT_FOLD)
     parser.add_argument("--eval-every", type=int, default=config.EVAL_EVERY)
+    parser.add_argument("--select-epochs", action="store_true",
+                        help="MovieLens 100K: choose the epochs on a validation split and write results/epochs/")
     args = parser.parse_args()
+
+    if args.select_epochs:
+        result = select_epochs(model_type=args.model, n_layers=args.layers, max_epochs=args.epochs, seed=args.seed)
+        out = config.ROOT / "results" / "epochs"
+        out.mkdir(parents=True, exist_ok=True)
+        (out / f"{args.model}-L{args.layers}.json").write_text(json.dumps(result, indent=2), encoding="utf-8")
+        print(f"[select-epochs] {args.model} L={args.layers}: best epoch {result['best_epoch']}", flush=True)
+        return
 
     rt_info = configure_compute_runtime(high_priority=True)
     tracker = LiveStatusTracker(

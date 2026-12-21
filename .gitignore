@@ -8,7 +8,15 @@ __pycache__/
 
 # External reference repo, checkpoints & temporary downloaded archives
 LightGCN-PyTorch/
-checkpoints/
+checkpoints/*
+# The models behind the paper's results are published.
+!checkpoints/lgn-ml-100k-1-64-ep175.pth.tar
+!checkpoints/lgn-ml-100k-2-64-ep300.pth.tar
+!checkpoints/lgn-ml-100k-3-64-ep500.pth.tar
+!checkpoints/lgn-ml-100k-4-64-ep650.pth.tar
+!checkpoints/simgcl-ml-100k-3-64-ep75.pth.tar
+!checkpoints/lgn-gowalla-3-64-ep40.pth.tar
+!checkpoints/lgn-ml-1m-3-64-ep120.pth.tar
 data/ml-100k/
 data/raw/gowalla/
 data/raw/ml-1m/
@@ -19,3 +27,6 @@ data/*.zip
 .vs/
 .DS_Store
 results/live_status*.json
+
+# No images in the repository
+*.png
