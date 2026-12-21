@@ -1,11 +1,11 @@
 {
   "peak_extra_mb": {
-    "Leave-One-Out": 93.2,
-    "Beam+Swap (full)": 104.5,
-    "CoSRec": 2953.8,
-    "Score Terms": 0.1,
-    "GNNExplainer": 1971.7,
-    "Embedding Similarity": 0.1,
+    "Leave-One-Out": 88.1,
+    "Beam+Swap (full)": 98.0,
+    "CoSRec": 2593.6,
+    "Score Terms": 0.3,
+    "GNNExplainer": 2086.6,
+    "Embedding Similarity": 0.4,
     "Random": 0.1
   }
 }
