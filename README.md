@@ -1,7 +1,8 @@
 # Post-hoc Explanations for Graph-based Recommender Systems
 
-Code for *Which Past Interactions Does a Graph-based Recommender Depend On? Post-hoc
-Explanations for Graph-based Recommender Systems*.
+Code, trained models and results for *Explaining the List, Not the Score: Counterfactual
+Explanations for Graph-based Recommenders*. The paper refers to release
+[`v1.0`](https://github.com/x6j1ZiqfbxA3u12HVk/Post-hoc-Explanations-GraphRecSys/tree/v1.0).
 
 Given a trained graph recommender, a user $u$ and an item $i$ in $u$'s Top-$K$ list, an
 explanation method orders the user's past interactions $N_u$. Each ordering is evaluated with an
@@ -20,7 +21,9 @@ every deletion.
   training adds an InfoNCE loss between two noise-perturbed views.
 
 Default hyperparameters are in `config.py` ($L = 3$, $d = 64$, learning rate $10^{-3}$, L2
-weight $10^{-4}$, batch size 2048, 1000 epochs, seed 2020).
+weight $10^{-4}$, batch size 2048, seed 2020). The number of epochs is chosen on a validation
+split for MovieLens 100K and fixed for Gowalla and MovieLens 1M (see
+[Reproducing the paper](#reproducing-the-paper)).
 
 ## Datasets
 
@@ -78,16 +81,15 @@ check_data.py           validate the MovieLens 100K files and split
 dashboard.py            console progress monitor
 data/                   dataset loaders
 models/                 LightGCN, SimGCL, low-rank deletion scorers
-training/train.py       BPR / SimGCL training
+training/train.py       BPR / SimGCL training and epoch selection
 explanations/           explanation methods
 evaluation/metrics.py   accuracy and deletion-test metrics
-experiments/            benchmark driver and figures
+experiments/            benchmark drivers
 utils/runtime.py        device, thread and status-file utilities
 tests/                  pytest suite
+checkpoints/            the seven trained models used in the paper
+results/                the results reported in the paper
 ```
-
-Generated files are written to `checkpoints/` (trained models) and `results/` (tables, figures,
-`experiment_results.json` and `RESULTS_REPORT.md`).
 
 ## Usage
 
@@ -100,26 +102,67 @@ python check_data.py      # validate MovieLens 100K
 python -m pytest -q       # run the tests
 ```
 
-Train a recommender (checkpoints go to `checkpoints/`):
+## Reproducing the paper
 
-```bash
-python -m training.train --dataset ml-100k --model lightgcn --layers 3 --epochs 1000
-python -m training.train --dataset ml-100k --model simgcl --layers 3 --epochs 400
-python -m training.train --dataset gowalla --model lightgcn --epochs 50
-python -m training.train --dataset ml-1m --model lightgcn --epochs 150
-```
+`checkpoints/` and `results/` already hold the models and outputs behind the paper, so each step
+below can also be run on its own. The scripts load a checkpoint if it exists and train it only if
+it is missing.
 
-Run the benchmark. Missing checkpoints are trained automatically.
+1. **Epochs.** On MovieLens 100K, 10% of each user's training ratings are held out, Recall@20 is
+   computed on them every 25 epochs (at most 1000), and training stops after four evaluations
+   without improvement. Writes `results/epochs/`.
 
-```bash
-python -m experiments.run_experiment
-python -m experiments.run_experiment --include-gowalla --include-ml1m
-```
+   ```bash
+   python -m training.train --select-epochs --model lightgcn --layers 1   # 175 epochs
+   python -m training.train --select-epochs --model lightgcn --layers 2   # 300
+   python -m training.train --select-epochs --model lightgcn --layers 3   # 500 (main model)
+   python -m training.train --select-epochs --model lightgcn --layers 4   # 650
+   python -m training.train --select-epochs --model simgcl --layers 3     # 75
+   ```
 
-Further options: `--n-users`, `--targets-per-user`, `--rq4-users`, `--sweep-epochs`,
-`--cosrec-epochs`, `--gnn-epochs`, `--retrain-cases`, `--retrain-epochs`, `--skip-simgcl`,
-`--gowalla-epochs`, `--ml1m-epochs` and `--force-retrain-backbone`
+2. **Models and benchmark.** Trains the final models on all training ratings and runs every
+   method on MovieLens 100K (LightGCN with $L = 1, \dots, 4$ and SimGCL), Gowalla and
+   MovieLens 1M, together with the score-versus-rank analysis and the retraining check. Writes
+   `results/experiment_results.json`, `results/RESULTS_REPORT.md` and `results/rq*.csv`.
+   `export_cases` then writes one row per case to `results/cases/`.
+
+   ```bash
+   python -m experiments.run_experiment --n-users 100 --main-epochs 500 --simgcl-epochs 75 \
+       --layer-epochs 175 300 500 650 --include-gowalla --gowalla-epochs 40 \
+       --include-ml1m --ml1m-epochs 120 --retrain-epochs 500 --retrain-cases 10
+   python -m experiments.export_cases
+   ```
+
+3. **Ablation, confidence intervals and list lengths** for the main model. Writes
+   `results/step1/` and `results/step1/k1`, `k10` and `k50`.
+
+   ```bash
+   CK=checkpoints/lgn-ml-100k-3-64-ep500.pth.tar
+   python -m experiments.run_step1 --stage quality --n-users 100 --checkpoint $CK
+   for K in 1 10 50; do
+     python -m experiments.run_step1 --stage quality --n-users 100 --top-k $K --checkpoint $CK
+   done
+   ```
+
+4. **Sensitivity, time and memory**, on the CPU of an otherwise idle machine. Writes
+   `results/step1/sensitivity/`, `results/step1/timing.json` and `results/step1/memory.json`.
+
+   ```bash
+   export CUDA_VISIBLE_DEVICES="" HIP_VISIBLE_DEVICES=-1   # hide the GPU
+   python -m experiments.run_sensitivity --checkpoint $CK
+   python -m experiments.run_step1 --stage timing --repeats 5 --checkpoint $CK
+   python -m experiments.run_step1 --stage memory --checkpoint $CK
+   ```
+
+   The times in the paper were measured on an Intel Core i7-7700K with PyTorch 2.6 built with
+   Intel MKL. With a PyTorch build without MKL (such as some ROCm builds), CoSRec and
+   GNNExplainer run about ten times slower on the CPU.
+
+Further options of the benchmark driver: `--targets-per-user`, `--rq4-users`, `--cosrec-epochs`,
+`--gnn-epochs`, `--skip-simgcl` and `--force-retrain-backbone`
 (see `python -m experiments.run_experiment --help`).
+
+## Other tools
 
 To follow a training or benchmark run, start the monitor in a second terminal:
 
@@ -129,9 +172,11 @@ python dashboard.py --once    # print one snapshot
 ```
 
 Generate a human-readable Leave-One-Out explanation for a MovieLens 100K recommendation from the
-cached LightGCN checkpoint without rerunning the benchmark:
+main LightGCN checkpoint without rerunning the benchmark:
 
 ```bash
-python -m experiments.demo_loo_explanation
-python -m experiments.demo_loo_explanation --user 511 --item 422 --m 3 --top-k 20
+python -m experiments.demo_loo_explanation --checkpoint checkpoints/lgn-ml-100k-3-64-ep500.pth.tar
 ```
+
+`--user`, `--item`, `--m` and `--top-k` choose another user, item, explanation size and list
+length.

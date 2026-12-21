@@ -13,7 +13,7 @@ import config
 from models.lightgcn import Graph, LightGCN
 from models.lowrank_perturbation import GraphLayerCache, UserDeltaEngine
 
-CKPT = config.CHECKPOINTS_DIR / "lgn-ml-100k-3-64.pth.tar"
+CKPT = config.CHECKPOINTS_DIR / "lgn-ml-100k-3-64-ep500.pth.tar"  # main model of the paper
 
 
 def _cuda() -> bool:
