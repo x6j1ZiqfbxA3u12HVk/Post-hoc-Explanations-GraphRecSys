@@ -1,5 +1,10 @@
 # Experimental Results Report — Post-hoc Explanations for Graph-based Recommenders
 
+> Raw output of `experiments.run_experiment`. "Leave-One-Out (Beam+Swap)" is Beam+Swap in the paper.
+> Sections 4 and 6 use $m = 5$, and section 4 only 120 recommendations for $K \ge 10$, so they differ from
+> the tables in the paper, which use $m = 10$. Times are for batches on the GPU, while the paper reports
+> CPU times. The README lists the file behind each table of the paper.
+
 ## 1. Backbone Performance and Full-History Removal Ceiling (MovieLens 100K, `u1.base` / `u1.test`)
 
 - **LightGCN (`L=3, d=64, seed=2020`)**: `Recall@20 = 0.2984`, `Precision@20 = 0.4243`, `NDCG@20 = 0.5161`

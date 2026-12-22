@@ -2,7 +2,7 @@
 
 Code, trained models and results for *Explaining the List, Not the Score: Counterfactual
 Explanations for Graph-based Recommenders*. The paper refers to release
-[`v1.0`](https://github.com/x6j1ZiqfbxA3u12HVk/Post-hoc-Explanations-GraphRecSys/tree/v1.0).
+[`v1.1`](https://github.com/x6j1ZiqfbxA3u12HVk/Post-hoc-Explanations-GraphRecSys/tree/v1.1).
 
 Given a trained graph recommender, a user $u$ and an item $i$ in $u$'s Top-$K$ list, an
 explanation method orders the user's past interactions $N_u$. Each ordering is evaluated with an
@@ -40,8 +40,8 @@ Gowalla and MovieLens 1M are downloaded into `data/raw/` on first use.
 
 | Method | Ordering of $N_u$ | Module |
 |---|---|---|
-| Leave-One-Out | rank drop of $i$ after removing each $j$ alone; ties by score drop, then item ID | `explanations/leave_one_out.py` |
-| Leave-One-Out (Beam+Swap) | beam search over joint removals, backward pruning to a 1-minimal set, greedy fill, 1-swap refinement | `explanations/leave_one_out.py`, `explanations/vectorized_search.py` |
+| **Beam+Swap** (ours) | beam search over joint removals, judged by the Top-$K$ list; backward pruning if a set is found, one-item swaps if not; greedy fill to 10 items for the evaluation | `explanations/leave_one_out.py`, `explanations/vectorized_search.py` |
+| Leave-One-Out (ablation) | rank drop of $i$ after removing each $j$ alone; ties by score drop, then item ID | `explanations/leave_one_out.py` |
 | Random | seeded random permutation | `explanations/random_baseline.py` |
 | Embedding Similarity | $e_j^\top e_i$ in the final embedding space | `explanations/embedding_similarity.py` |
 | Score Terms (Eq. 3) | additive contribution $c_{ui}(j)$ in $\hat{y}_{ui} = \text{own} + \sum_{j \in N_u} c_{ui}(j)$ | `explanations/score_terms.py` |
@@ -49,7 +49,9 @@ Gowalla and MovieLens 1M are downloaded into `data/raw/` on first use.
 | GNNExplainer | learned edge mask (Ying et al., NeurIPS 2019) | `explanations/gnn_explainer.py` |
 | Gradient Saliency | $\partial \hat{y}_{ui} / \partial A_{uj}$ | `explanations/gradient_saliency.py` |
 
-Gradient Saliency is implemented and tested but is not part of the benchmark tables.
+In the code and the result files, Beam+Swap is called `Leave-One-Out (Beam+Swap)` or
+`Beam+Swap (full)`. Gradient Saliency is implemented and tested but is not part of the benchmark
+tables.
 
 Joint deletions are scored exactly with a low-rank update (`models/lowrank_perturbation.py`).
 Removing $S \subseteq N_u$ changes the normalised adjacency only in row $u$ and in the columns of
@@ -67,7 +69,7 @@ For explanation sizes $m = 1, \dots, 10$ and list length $K$ (default 20):
 - **Top-K Exit Rate**: share of (user, item) pairs with $r_{-S_m}(u, i) > K$.
 - **Mean Rank Deterioration**: mean of $r_{-S_m}(u, i) - r_G(u, i)$.
 - **Minimal Explanation Size $m^*$**: smallest $m \le 10$ at which the item leaves the Top-K.
-- **Failure Rate**: share of pairs still in the Top-K at $m = 10$.
+- **Failure Rate**: share of pairs that do not leave the Top-K at any $m \le 10$.
 - **Time per Explanation**: wall time divided by the number of explanations.
 
 Recommendation accuracy is reported as Recall@20, Precision@20 and NDCG@20 under the all-ranking
@@ -84,7 +86,7 @@ models/                 LightGCN, SimGCL, low-rank deletion scorers
 training/train.py       BPR / SimGCL training and epoch selection
 explanations/           explanation methods
 evaluation/metrics.py   accuracy and deletion-test metrics
-experiments/            benchmark drivers
+experiments/            benchmark drivers and checks
 utils/runtime.py        device, thread and status-file utilities
 tests/                  pytest suite
 checkpoints/            the seven trained models used in the paper
@@ -105,8 +107,8 @@ python -m pytest -q       # run the tests
 ## Reproducing the paper
 
 `checkpoints/` and `results/` already hold the models and outputs behind the paper, so each step
-below can also be run on its own. The scripts load a checkpoint if it exists and train it only if
-it is missing.
+below can also be run on its own. `run_experiment` and `export_cases` load a checkpoint if it
+exists and train it only if it is missing; the other scripts never train.
 
 1. **Epochs.** On MovieLens 100K, 10% of each user's training ratings are held out, Recall@20 is
    computed on them every 25 epochs (at most 1000), and training stops after four evaluations
@@ -124,7 +126,9 @@ it is missing.
    method on MovieLens 100K (LightGCN with $L = 1, \dots, 4$ and SimGCL), Gowalla and
    MovieLens 1M, together with the score-versus-rank analysis and the retraining check. Writes
    `results/experiment_results.json`, `results/RESULTS_REPORT.md` and `results/rq*.csv`.
-   `export_cases` then writes one row per case to `results/cases/`.
+   `export_cases` then writes one row per case to `results/cases/`. `RESULTS_REPORT.md` is the raw
+   output of this run: its list-length and layer tables use $m = 5$, and the list-length table a
+   smaller sample, so they differ from the tables in the paper.
 
    ```bash
    python -m experiments.run_experiment --n-users 100 --main-epochs 500 --simgcl-epochs 75 \
@@ -157,6 +161,37 @@ it is missing.
    The times in the paper were measured on an Intel Core i7-7700K with PyTorch 2.6 built with
    Intel MKL. With a PyTorch build without MKL (such as some ROCm builds), CoSRec and
    GNNExplainer run about ten times slower on the CPU.
+
+5. **Checks** cited in the paper. Each writes its results per recommendation.
+
+   ```bash
+   python -m experiments.check_search_goal --checkpoint $CK         # same search, other goals
+   python -m experiments.check_exhaustive_search --checkpoint $CK   # all sets, up to ten for short histories
+   python -m experiments.check_full_history_removal --checkpoint $CK \
+       --cases results/step1/cases.csv --out results/full_history_check/cases.csv
+   python -m experiments.check_score_margin --checkpoint $CK \
+       --cases results/step1/cases.csv --out results/score_margin_check/cases.csv
+   python -m experiments.check_cosrec_settings --checkpoint $CK \
+       --out results/cosrec_check/authors_settings_k20.csv
+   python -m experiments.check_cosrec_settings --checkpoint $CK --top-k 1 --all-users \
+       --out results/cosrec_check/authors_settings_k1_all_users.csv
+   ```
+
+### Where the numbers in the paper come from
+
+| In the paper | File |
+|---|---|
+| Main comparison, ablation and exit rate by rank | `results/step1/cases.csv`, `results/step1/quality.json` |
+| Score against rank | `results/cases/score_vs_rank_by_rank.json` |
+| Time and memory | `results/step1/timing.json`, `results/step1/memory.json` |
+| List length $K$ | `results/step1/` and its folders `k1`, `k10` and `k50` |
+| SimGCL, Gowalla and MovieLens 1M | `simgcl-ml100k.csv`, `gowalla-lightgcn.csv` and `ml1m-lightgcn.csv` in `results/cases/` |
+| Number of layers | `results/cases/layers-L*-ml100k.csv` |
+| Sensitivity of Beam+Swap | `results/step1/sensitivity/` |
+| Goal of the search, exhaustive search | `results/search_goal_check/`, `results/exhaustive_check/` |
+| Whole history removed, score lead | `results/full_history_check/`, `results/score_margin_check/` |
+| CoSRec with the settings of its authors | `results/cosrec_check/` |
+| Accuracy of the models, retraining check | `results/experiment_results.json` |
 
 Further options of the benchmark driver: `--targets-per-user`, `--rq4-users`, `--cosrec-epochs`,
 `--gnn-epochs`, `--skip-simgcl` and `--force-retrain-backbone`
